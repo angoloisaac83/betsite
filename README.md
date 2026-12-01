@@ -22,6 +22,10 @@ A responsive football correct-score prediction platform built with React, TypeSc
 
 If registration is rejected, verify that the configuration row was inserted and that you entered the same key. Existing accounts must use **Admin sign in**; registration is only for a new email. Registration is limited to 8 attempts per 15-minute window.
 
+## Deploying on Vercel
+
+The `vercel.json` rewrite serves the single-page app for direct routes such as `/admin`. Commit and redeploy this config, then open `https://your-domain/admin`. Set the `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` environment variables in the Vercel project settings before building.
+
 The migration enables row-level security, creates the user profile on signup, and restricts prediction access to administrators and customers with paid, processing, or completed orders. The fixture list and Community channel start empty; administrators publish games, predictions, prices, and announcements. Platform currency is configured in Admin Studio under **Settings**.
 
 ## Platform behavior

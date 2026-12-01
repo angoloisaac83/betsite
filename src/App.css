@@ -517,7 +517,7 @@ h1, h2, h3, p { margin: 0; }
   .admin-overview-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
-  body { min-width: 360px; }
+  body { min-width: 320px; }
   .topbar { height: 64px; padding: 0 18px; }
   .mobile-toggle { display: inline-flex; align-items: center; justify-content: center; }
   .top-actions { gap: 8px; }
@@ -543,27 +543,28 @@ h1, h2, h3, p { margin: 0; }
   .trust-icon { width: 27px; height: 27px; }
   .trust-strip strong { font-size: 8px; }
   .trust-strip small { font-size: 7px; line-height: 1.4; }
-  .content-grid { grid-template-columns: 1fr; gap: 23px; padding-bottom: 45px; }
+  .content-grid { grid-template-columns: minmax(0, 1fr); gap: 23px; padding-bottom: 45px; }
+  .games-column, .side-column { min-width: 0; }
   .section-heading { align-items: flex-end; }
   .section-heading h2 { font-size: 21px; }
   .section-heading p { max-width: 235px; line-height: 1.55; }
   .section-heading > .text-button { font-size: 9px; }
-  .game-controls { flex-direction: column-reverse; align-items: stretch; }
-  .league-tabs { margin: 0 -18px; padding: 2px 18px 6px; }
-  .search-field { width: 100%; }
+  .game-controls { min-width: 0; flex-direction: column-reverse; align-items: stretch; }
+  .league-tabs { min-width: 0; max-width: 100%; margin: 0 -18px; padding: 2px 18px 6px; }
+  .search-field { box-sizing: border-box; width: 100%; min-width: 0; }
   .search-field input { width: 100%; }
-  .match-card { min-height: 80px; grid-template-columns: 20px 1fr 72px 92px; gap: 2px; padding: 10px 8px; }
+  .match-card { min-height: 80px; grid-template-columns: minmax(0, 1fr) auto auto; grid-template-rows: auto auto; column-gap: 9px; row-gap: 9px; padding: 10px 8px; }
   .match-index { display: none; }
-  .match-league { grid-column: 1; grid-row: 1; align-self: center; font-size: 0; gap: 6px; }
-  .match-league .league-dot { height: 6px; width: 6px; }
-  .match-kickoff { font-size: 8px; }
-  .match-teams { grid-column: 2; grid-row: 1; padding-left: 2px; gap: 6px; }
+  .match-league { grid-column: 1 / -1; grid-row: 1; min-width: 0; flex-direction: row; align-items: center; flex-wrap: wrap; font-size: 8px; gap: 6px; }
+  .match-league .league-dot { height: 6px; width: 6px; flex: 0 0 auto; }
+  .match-kickoff { flex-wrap: wrap; font-size: 8px; gap: 4px; }
+  .match-teams { grid-column: 1; grid-row: 2; min-width: 0; padding-left: 0; gap: 6px; }
   .team-crest { width: 23px; height: 23px; font-size: 7px; }
   .team-line { gap: 6px; }
   .team-line strong { font-size: 9px; }
-  .prediction-block { grid-column: 3; grid-row: 1; height: 34px; padding-left: 9px; }
+  .prediction-block { grid-column: 2; grid-row: 2; min-width: 59px; height: 34px; padding-left: 8px; }
   .prediction-block > strong { font-size: 14px; }
-  .match-buy { grid-column: 4; grid-row: 1; gap: 5px; }
+  .match-buy { grid-column: 3; grid-row: 2; min-width: 66px; gap: 5px; }
   .match-price { font-size: 10px; }
   .add-button { padding: 6px 7px; font-size: 8px; }
   .side-column { display: grid; grid-template-columns: 1fr; }
@@ -652,12 +653,13 @@ h1, h2, h3, p { margin: 0; }
   .trust-strip > div { padding-left: 5px; }
   .trust-strip > div:nth-child(3) { padding-left: 5px; }
   .section-heading > .text-button { display: none; }
-  .match-card { grid-template-columns: 17px 1fr 61px 80px; padding: 9px 6px; }
+  .match-card { column-gap: 6px; padding: 9px 6px; }
   .team-crest { width: 20px; height: 20px; }
   .team-line strong { font-size: 8px; }
-  .prediction-block { padding-left: 6px; }
+  .prediction-block { min-width: 53px; padding-left: 6px; }
   .prediction-block > span { font-size: 6px; }
   .match-kickoff { font-size: 7px; }
+  .match-buy { min-width: 61px; }
   .add-button { font-size: 7px; padding: 6px 5px; }
   .page-title-row > .text-button { display: none; }
   .community-intro { flex-direction: column; }
