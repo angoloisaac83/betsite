@@ -31,8 +31,8 @@ export type Database = {
         { status?: 'Pending Payment' | 'Paid' | 'Processing' | 'Completed' | 'Cancelled' }
       >
       bookings: Table<
-        { id: string; user_id: string; game_ids: string[]; game_snapshots: Json; created_at: string; status: string },
-        { id: string; user_id: string; game_ids: string[]; created_at?: string; status?: string },
+        { id: string; user_id: string; order_id: string | null; game_ids: string[]; game_snapshots: Json; created_at: string; status: string },
+        { id: string; user_id: string; order_id?: string | null; game_ids: string[]; created_at?: string; status?: string },
         { status?: string }
       >
       announcements: Table<
@@ -51,6 +51,10 @@ export type Database = {
       request_admin_registration: {
         Args: { p_email: string; p_key: string }
         Returns: boolean
+      }
+      create_booking_from_order_reference: {
+        Args: { p_order_reference: string }
+        Returns: string
       }
     }
     Enums: Record<string, never>

@@ -61,11 +61,11 @@ create table if not exists public.predictions (
 
 create table if not exists public.platform_settings (
   id text primary key check (id = 'global'),
-  currency text not null default 'NGN' check (currency in ('NGN', 'USD', 'GBP', 'EUR', 'GHS', 'KES', 'ZAR'))
+  currency text not null default 'PEN' check (currency in ('PEN', 'NGN', 'USD', 'GBP', 'EUR', 'GHS', 'KES', 'ZAR'))
 );
 
 insert into public.platform_settings (id, currency)
-values ('global', 'NGN')
+values ('global', 'PEN')
 on conflict (id) do nothing;
 
 create table if not exists public.orders (
@@ -74,7 +74,7 @@ create table if not exists public.orders (
   game_ids text[] not null,
   game_snapshots jsonb not null default '[]'::jsonb,
   total numeric(12, 2) not null default 0,
-  currency text not null default 'NGN',
+  currency text not null default 'PEN',
   status text not null default 'Pending Payment'
     check (status in ('Pending Payment', 'Paid', 'Processing', 'Completed', 'Cancelled')),
   created_at timestamptz not null default now()
@@ -86,7 +86,7 @@ create table if not exists public.bookings (
   game_ids text[] not null,
   game_snapshots jsonb not null default '[]'::jsonb,
   created_at timestamptz not null default now(),
-  status text not null default 'Active · simulated'
+  status text not null default 'Active'
 );
 
 create table if not exists public.announcements (
@@ -293,7 +293,7 @@ begin
 
   select currency into order_currency from public.platform_settings where id = 'global';
   new.total := order_total;
-  new.currency := coalesce(order_currency, 'NGN');
+  new.currency := coalesce(order_currency, 'PEN');
   new.game_snapshots := snapshots;
   new.status := 'Pending Payment';
   new.created_at := now();
@@ -342,11 +342,11 @@ begin
     and game_rows.value ->> 'id' = any(new.game_ids);
 
   if selected_count <> cardinality(new.game_ids) or matched_count <> selected_count then
-    raise exception 'Only paid predictions can be added to a simulated booking';
+    raise exception 'Only paid predictions can be added to a live booking';
   end if;
 
   new.game_snapshots := snapshots;
-  new.status := 'Active · simulated';
+  new.status := 'Active';
   new.created_at := now();
   return new;
 end;

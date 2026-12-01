@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { supabase, supabaseConfigured } from './lib/supabase'
@@ -65,7 +65,7 @@ type Game = {
 }
 type UserProfile = { id: string; name: string; email: string; telegram: string; role: Role; active?: boolean }
 type Order = { id: string; userId: string; gameIds: string[]; gameSnapshots?: Game[]; total: number; currency?: string; status: OrderStatus; createdAt: string }
-type Booking = { id: string; userId: string; gameIds: string[]; gameSnapshots?: Game[]; createdAt: string; status: string }
+type Booking = { id: string; userId: string; orderId?: string | null; gameIds: string[]; gameSnapshots?: Game[]; createdAt: string; status: string }
 type Announcement = { id: string; text: string; createdAt: string; pinned: boolean; image?: string }
 type PlatformSettings = { currency: string }
 type ProfileDraft = { userId: string; name: string; telegram: string }
@@ -86,6 +86,7 @@ const leagues = ['All competitions', 'Premier League', 'La Liga', 'Serie A', 'Bu
 const TODAY_ISO = new Date().toISOString().slice(0, 10)
 const TODAY_LABEL = new Date(`${TODAY_ISO}T12:00:00`).toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'long' }).toUpperCase()
 const currencyOptions = [
+  { code: 'PEN', name: 'Peruvian sol' },
   { code: 'NGN', name: 'Nigerian naira' },
   { code: 'USD', name: 'US dollar' },
   { code: 'GBP', name: 'British pound' },
@@ -94,7 +95,7 @@ const currencyOptions = [
   { code: 'KES', name: 'Kenyan shilling' },
   { code: 'ZAR', name: 'South African rand' },
 ]
-const initialPlatformSettings: PlatformSettings = { currency: 'NGN' }
+const initialPlatformSettings: PlatformSettings = { currency: 'PEN' }
 function useStoredState<T>(key: string, initialValue: T): PersistOptions<T> {
   const [value, setValue] = useState<T>(() => {
     try {
@@ -115,7 +116,7 @@ function useStoredState<T>(key: string, initialValue: T): PersistOptions<T> {
   return [value, setValue]
 }
 
-const money = (amount: number, currency: string) => new Intl.NumberFormat('en-NG', { style: 'currency', currency }).format(amount)
+const money = (amount: number, currency: string) => new Intl.NumberFormat('es-PE', { style: 'currency', currency }).format(amount)
 const shortDate = (date: string) => new Date(date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 const formatGameDate = (date?: string) => new Date(`${date ?? TODAY_ISO}T12:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }).toUpperCase()
 const initials = (name: string) => name.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase()
@@ -127,6 +128,10 @@ const formatAnnouncementDate = (date: string) => {
 }
 
 function isJsonObject(value: Json): value is { [key: string]: Json | undefined } {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -176,7 +181,7 @@ function orderFromRow(row: OrderRow): Order {
 }
 
 function bookingFromRow(row: BookingRow): Booking {
-  return { id: row.id, userId: row.user_id, gameIds: row.game_ids, gameSnapshots: snapshotsFromJson(row.game_snapshots), createdAt: row.created_at, status: row.status }
+  return { id: row.id, userId: row.user_id, orderId: row.order_id, gameIds: row.game_ids, gameSnapshots: snapshotsFromJson(row.game_snapshots), createdAt: row.created_at, status: row.status }
 }
 
 function announcementFromRow(row: AnnouncementRow): Announcement {
@@ -207,13 +212,17 @@ function App() {
   const [isAdminSubmitting, setIsAdminSubmitting] = useState(false)
   const [dashboardTab, setDashboardTab] = useState('Overview')
   const [adminTab, setAdminTab] = useState('Overview')
-  const [bookingSelection, setBookingSelection] = useState<string[]>([])
+  const [bookingOrderReference, setBookingOrderReference] = useState('')
+  const [isCreatingBooking, setIsCreatingBooking] = useState(false)
   const [toast, setToast] = useState('')
   const [mobileMenu, setMobileMenu] = useState(false)
   const [navActive, setNavActive] = useState('Home')
   const [checkoutOrder, setCheckoutOrder] = useState<Order | null>(null)
   const [newGameOpen, setNewGameOpen] = useState(false)
   const [editingGame, setEditingGame] = useState<Game | null>(null)
+  const [newGameLogos, setNewGameLogos] = useState({ home: '', away: '' })
+  const [teamLogoLookup, setTeamLogoLookup] = useState({ home: '', away: '' })
+  const logoLookupRequestIds = useRef({ home: 0, away: 0 })
   const [newAnnouncement, setNewAnnouncement] = useState('')
   const [announcementImage, setAnnouncementImage] = useState('')
   const [editingAnnouncementId, setEditingAnnouncementId] = useState<string | null>(null)
@@ -239,6 +248,9 @@ function App() {
   const recordedRevenue = orders.filter((order) => ['Paid', 'Processing', 'Completed'].includes(order.status) && (order.currency ?? 'NGN') === activeCurrency).reduce((sum, order) => sum + order.total, 0)
   const myOrders = orders.filter((order) => order.userId === user?.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   const myBookings = bookings.filter((booking) => booking.userId === user?.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  const confirmedOrdersToBook = myOrders.filter((order) =>
+    ['Paid', 'Processing', 'Completed'].includes(order.status) && !myBookings.some((booking) => booking.orderId === order.id),
+  )
   const purchasedGames = [...new Map(myOrders.filter((order) => ['Paid', 'Processing', 'Completed'].includes(order.status)).flatMap((order) => order.gameSnapshots ?? order.gameIds.map((id) => games.find((game) => game.id === id)).filter((game): game is Game => Boolean(game))).map((game) => [game.id, { ...game, score: predictionScores[game.id] ?? '' }] as const)).values()]
 
   useEffect(() => {
@@ -346,6 +358,82 @@ function App() {
     return () => {
       active = false
       subscription.unsubscribe()
+    }
+  }, [])
+
+  useEffect(() => {
+    const client = supabase
+    if (!client || !currentUserId) return
+
+    const channel = client
+      .channel(`prediction-scores-${currentUserId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'predictions' }, (payload) => {
+        if (payload.eventType === 'DELETE') {
+          const gameId = payload.old.game_id
+          if (typeof gameId !== 'string') return
+          setPredictionScores((current) => {
+            const updated = { ...current }
+            delete updated[gameId]
+            return updated
+          })
+          if (isAdmin) setGames((current) => current.map((game) => game.id === gameId ? { ...game, score: '' } : game))
+          return
+        }
+
+        const gameId = payload.new.game_id
+        const score = payload.new.score
+        if (typeof gameId !== 'string' || typeof score !== 'string') return
+        setPredictionScores((current) => ({ ...current, [gameId]: score }))
+        if (isAdmin) setGames((current) => current.map((game) => game.id === gameId ? { ...game, score } : game))
+      })
+      .subscribe((status, error) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.error('Live prediction score updates could not be subscribed.', error)
+          setToast('Live score updates are unavailable. Refresh to see the latest predictions.')
+        }
+      })
+
+    return () => {
+      void client.removeChannel(channel)
+    }
+  }, [currentUserId, isAdmin])
+
+  useEffect(() => {
+    const client = supabase
+    if (!client) return
+
+    const channel = client
+      .channel('public-community-updates')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, (payload) => {
+        if (payload.eventType === 'DELETE') {
+          const announcementId = payload.old.id
+          if (typeof announcementId === 'string') {
+            setAnnouncements((current) => current.filter((announcement) => announcement.id !== announcementId))
+          }
+          return
+        }
+
+        const row = payload.new
+        if (typeof row.id !== 'string' || typeof row.text !== 'string' || typeof row.created_at !== 'string' || typeof row.pinned !== 'boolean') return
+        const announcement: Announcement = {
+          id: row.id,
+          text: row.text,
+          createdAt: row.created_at,
+          pinned: row.pinned,
+          image: typeof row.image === 'string' ? row.image : undefined,
+        }
+        setAnnouncements((current) => [announcement, ...current.filter((item) => item.id !== announcement.id)]
+          .sort((left, right) => right.createdAt.localeCompare(left.createdAt)))
+      })
+      .subscribe((status, error) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.error('Live Community updates could not be subscribed.', error)
+          setToast('Live Community updates are unavailable. Refresh to see the latest posts.')
+        }
+      })
+
+    return () => {
+      void client.removeChannel(channel)
     }
   }, [])
 
@@ -572,7 +660,7 @@ function App() {
       return
     }
     setAuthOpen(false)
-    setToast(data.session ? 'Your account is ready. Welcome to Instant Builds.' : 'Check your email to confirm your account and sign in.')
+    setToast(data.session ? 'Your account is ready. Welcome to Instant Bets.' : 'Check your email to confirm your account and sign in.')
   }
 
   const placeOrder = async () => {
@@ -594,21 +682,43 @@ function App() {
     setDashboardTab('My Orders')
   }
 
-  const createBooking = async () => {
-    if (!supabase || !user || bookingSelection.length === 0) return
-    const { data, error: bookingError } = await supabase.from('bookings').insert({
-      id: makeId('BK'),
-      user_id: user.id,
-      game_ids: [...bookingSelection],
-    }).select('*').single()
-    if (bookingError) {
-      setToast(`Could not create the simulated booking: ${bookingError.message}`)
-      return
+  const createBookingFromOrderReference = async () => {
+    if (!supabase || !user || !bookingOrderReference.trim() || isCreatingBooking) return
+    setIsCreatingBooking(true)
+    try {
+      const { data: bookingId, error: bookingError } = await supabase.rpc('create_booking_from_order_reference', {
+        p_order_reference: bookingOrderReference.trim(),
+      })
+      if (bookingError) {
+        setToast(`Could not create the live booking: ${bookingError.message}`)
+        return
+      }
+      if (!bookingId) {
+        setToast('Could not create the live booking: Supabase returned no booking reference.')
+        return
+      }
+
+      const existingBooking = bookings.find((booking) => booking.id === bookingId)
+      if (existingBooking) {
+        setToast(`This order is already booked with reference ${existingBooking.id}.`)
+        return
+      }
+      const { data, error: loadBookingError } = await supabase.from('bookings').select('*').eq('id', bookingId).single()
+      if (loadBookingError) {
+        setToast(`Booking ${bookingId} was created, but could not be loaded: ${loadBookingError.message}`)
+        return
+      }
+      const booking = bookingFromRow(data)
+      setBookings((current) => [booking, ...current])
+      setBookingOrderReference('')
+      setToast(`Live reference ${booking.id} created. No bet was placed.`)
+    } catch (bookingError) {
+      const message = bookingError instanceof Error ? bookingError.message : 'An unexpected error occurred.'
+      console.error('Could not create a live booking from an order reference.', bookingError)
+      setToast(`Could not create the live booking: ${message}`)
+    } finally {
+      setIsCreatingBooking(false)
     }
-    const booking = bookingFromRow(data)
-    setBookings((current) => [booking, ...current])
-    setBookingSelection([])
-    setToast(`Simulation reference ${booking.id} created. No bet was placed.`)
   }
 
   const saveProfile = async () => {
@@ -731,6 +841,8 @@ function App() {
       matchDate: String(form.get('matchDate') ?? TODAY_ISO),
       price,
       score,
+      homeLogo: newGameLogos.home || undefined,
+      awayLogo: newGameLogos.away || undefined,
       homeColor: '#d94249',
       awayColor: '#d3b34d',
       published: true,
@@ -766,6 +878,8 @@ function App() {
     }
     setPredictionScores((current) => ({ ...current, [newGame.id]: newGame.score }))
     setGames((current) => [{ ...gameFromRow(data), score: newGame.score }, ...current])
+    setNewGameLogos({ home: '', away: '' })
+    setTeamLogoLookup({ home: '', away: '' })
     setNewGameOpen(false)
     setToast('New match published.')
   }
@@ -868,13 +982,75 @@ function App() {
       setToast('Choose an image file smaller than 1 MB.')
       return
     }
+    const lookupSide = side === 'homeLogo' ? 'home' : 'away'
+    logoLookupRequestIds.current[lookupSide] += 1
     const reader = new FileReader()
     reader.onload = () => {
       const logo = reader.result
-      if (typeof logo === 'string') setEditingGame((current) => current ? { ...current, [side]: logo } : current)
+      if (typeof logo === 'string') {
+        setEditingGame((current) => current ? { ...current, [side]: logo } : current)
+        setTeamLogoLookup((current) => ({ ...current, [lookupSide]: 'Using uploaded logo.' }))
+      }
     }
     reader.onerror = () => setToast('The team logo could not be read.')
     reader.readAsDataURL(file)
+  }
+
+  const searchTeamLogo = async (input: HTMLInputElement, side: 'home' | 'away', mode: 'new' | 'edit') => {
+    const teamName = input.value.trim()
+    if (!teamName) return
+    const requestId = ++logoLookupRequestIds.current[side]
+    setTeamLogoLookup((current) => ({ ...current, [side]: 'Searching online…' }))
+
+    try {
+      const response = await fetch(`https://www.sofascore.com/api/v1/search/all?q=${encodeURIComponent(teamName)}`)
+      if (!response.ok) throw new Error(`Logo search returned ${response.status}.`)
+      const payload: unknown = await response.json()
+      if (!isRecord(payload) || !Array.isArray(payload.results)) throw new Error('Logo search returned an unexpected response.')
+
+      const teams = payload.results.flatMap((item) => {
+        if (!isRecord(item) || item.type !== 'team' || !isRecord(item.entity) || !isRecord(item.entity.sport)) return []
+        const { id, name, sport } = item.entity
+        if (typeof id !== 'number' || typeof name !== 'string' || sport.slug !== 'football') return []
+        return [{ id, name }]
+      })
+      if (requestId !== logoLookupRequestIds.current[side] || input.value.trim() !== teamName) return
+      if (teams.length === 0) {
+        setTeamLogoLookup((current) => ({ ...current, [side]: 'No match found; publish the game, then upload a logo in Edit.' }))
+        return
+      }
+
+      const normalize = (value: string) => value.toLocaleLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '')
+      const team = teams.find((candidate) => normalize(candidate.name) === normalize(teamName)) ?? teams[0]
+      const logoUrl = `https://www.sofascore.com/api/v1/team/${team.id}/image`
+      if (mode === 'new') {
+        setNewGameLogos((current) => ({ ...current, [side]: logoUrl }))
+      } else {
+        const logoKey = side === 'home' ? 'homeLogo' : 'awayLogo'
+        setEditingGame((current) => current ? { ...current, [logoKey]: logoUrl } : current)
+      }
+      setTeamLogoLookup((current) => ({ ...current, [side]: `SofaScore found ${team.name}; verify the preview.` }))
+    } catch (error) {
+      if (requestId !== logoLookupRequestIds.current[side]) return
+      const message = error instanceof Error ? error.message : 'Unexpected lookup error.'
+      console.error(`Could not find the ${side} team logo online.`, error)
+      setTeamLogoLookup((current) => ({ ...current, [side]: 'Search failed; publish the game, then upload a logo in Edit.' }))
+      setToast(`Could not search for the ${side} team logo: ${message}`)
+    }
+  }
+
+  const clearNewTeamLogo = (side: 'home' | 'away') => {
+    logoLookupRequestIds.current[side] += 1
+    setNewGameLogos((current) => ({ ...current, [side]: '' }))
+    setTeamLogoLookup((current) => ({ ...current, [side]: '' }))
+  }
+
+  const clearEditedTeamLogo = (side: 'home' | 'away', value: string) => {
+    logoLookupRequestIds.current[side] += 1
+    const teamKey = side
+    const logoKey = side === 'home' ? 'homeLogo' : 'awayLogo'
+    setEditingGame((current) => current ? { ...current, [teamKey]: value, [logoKey]: undefined } : current)
+    setTeamLogoLookup((current) => ({ ...current, [side]: '' }))
   }
 
   if (!supabaseConfigured || !supabase) {
@@ -882,7 +1058,7 @@ function App() {
       <main className="supabase-setup">
         <span className="brand-mark"><Zap size={18} fill="currentColor" /></span>
         <span className="section-kicker">SUPABASE CONNECTION REQUIRED</span>
-        <h1>Connect Instant Builds to Supabase.</h1>
+        <h1>Connect Instant Bets to Supabase.</h1>
         <p>Add <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> to <code>.env.local</code>, then restart the development server.</p>
         <p>Never put a Supabase service-role key in the browser app.</p>
       </main>
@@ -892,9 +1068,9 @@ function App() {
   return (
     <div className={page === 'admin-auth' ? 'app-shell admin-auth-shell' : 'app-shell'}>
       {page !== 'admin-auth' && <header className="topbar">
-        <button className="brand" onClick={() => goTo('home')} aria-label="Instant Builds home">
+        <button className="brand" onClick={() => goTo('home')} aria-label="Instant Bets home">
           <span className="brand-mark"><Zap size={16} fill="currentColor" /></span>
-          <span className="brand-name">Instant <span>Builds</span></span>
+          <span className="brand-name">Instant <span>Bets</span></span>
         </button>
         <nav className={`main-nav ${mobileMenu ? 'nav-open' : ''}`} aria-label="Main navigation">
           <button className={navActive === 'Home' ? 'nav-link active' : 'nav-link'} onClick={() => goTo('home')}>Home</button>
@@ -919,15 +1095,15 @@ function App() {
         </div>
       </header>}
       {backendError && <div className="backend-banner" role="alert">{backendError}</div>}
-      {isLoading && <div className="backend-loading" role="status">Connecting to Instant Builds…</div>}
+      {isLoading && <div className="backend-loading" role="status">Connecting to Instant Bets…</div>}
 
       <main>
         {page === 'admin-auth' ? (
           <section className="admin-auth-page">
             <div className="admin-auth-content">
-              <button className="brand admin-auth-brand" onClick={() => goTo('home')} aria-label="Return to Instant Builds home">
+              <button className="brand admin-auth-brand" onClick={() => goTo('home')} aria-label="Return to Instant Bets home">
                 <span className="brand-mark"><Zap size={16} fill="currentColor" /></span>
-                <span className="brand-name">Instant <span>Builds</span></span>
+                <span className="brand-name">Instant <span>Bets</span></span>
               </button>
               <div className="auth-modal admin-auth-card">
                 <span className="section-kicker">RESTRICTED ADMIN AREA</span>
@@ -983,7 +1159,7 @@ function App() {
               <div><span className="trust-icon"><ShieldCheck size={17} /></span><span><strong>Account-first access</strong><small>Your purchases, always yours</small></span></div>
               <div><span className="trust-icon"><Ticket size={17} /></span><span><strong>One tidy matchday slip</strong><small>Bring multiple picks together</small></span></div>
               <div><span className="trust-icon"><MessageCircle size={17} /></span><span><strong>Human payment checks</strong><small>Every order confirmed manually</small></span></div>
-              <div><span className="trust-icon"><LockKeyhole size={17} /></span><span><strong>Simulation only</strong><small>No sportsbook connection</small></span></div>
+              <div><span className="trust-icon"><LockKeyhole size={17} /></span><span><strong>Live only</strong><small>No sportsbook connection</small></span></div>
             </section>
 
             <section className="content-grid" id="daily-games">
@@ -1029,9 +1205,9 @@ function App() {
                   <div className="community-card-top"><div className="community-mark"><MessageCircle size={17} /></div><span className="verified"><Check size={10} /> VERIFIED ADMIN</span></div>
                   <h3>From the touchline</h3>
                   <p>{announcements.find((item) => item.pinned)?.text ?? announcements[0]?.text}</p>
-                  <div className="community-card-foot"><span>Instant Builds team</span><button onClick={() => goTo('community')}>View updates <ArrowRight size={13} /></button></div>
+                  <div className="community-card-foot"><span>Instant Bets team</span><button onClick={() => goTo('community')}>View updates <ArrowRight size={13} /></button></div>
                 </div>
-                <div className="safe-note"><ShieldCheck size={16} /><p><strong>A note on play</strong><br />This is a prediction service and booking simulation. We never place real bets.</p></div>
+                <div className="safe-note"><ShieldCheck size={16} /><p><strong>A note on play</strong><br />This is a prediction service and booking Live. We never place real bets.</p></div>
               </aside>
             </section>
 
@@ -1040,21 +1216,21 @@ function App() {
         )}
 
         {page === 'how' && <section className="page-section how-page">
-          <div className="page-intro"><span className="section-kicker">SIMPLE BY DESIGN</span><h1>A clearer way to<br /><span>follow the game.</span></h1><p>Instant Builds brings considered correct-score predictions, simple checkout and a simulated booking experience together — without placing real bets.</p></div>
+          <div className="page-intro"><span className="section-kicker">SIMPLE BY DESIGN</span><h1>A clearer way to<br /><span>follow the game.</span></h1><p>Instant Bets brings considered correct-score predictions, simple checkout and a live booking experience together — without placing real bets.</p></div>
           <div className="steps-grid">{[
             ['01', 'Browse the fixtures', 'Explore admin-published matches and prices. Filter by competition and build a shortlist. Correct scores stay private until payment is verified.'],
             ['02', 'Choose your picks', 'Add one prediction or build a multi-match order. You’ll always see each price and the total before checkout.'],
             ['03', 'Checkout manually', 'Create an account, review your order and contact the admin on Telegram. Your order stays pending until payment is manually verified.'],
-            ['04', 'Access & simulate', 'Paid predictions appear in your dashboard. Add them to a booking slip to generate a unique simulation reference.'],
+            ['04', 'Book with your reference', 'After an administrator confirms payment, enter the order reference from My Orders to create a live booking for those games.'],
           ].map(([number, title, copy]) => <article className="step-card" key={number}><span className="step-number">{number}</span><div className="step-icon">{number === '01' ? <Search size={20} /> : number === '02' ? <ShoppingBag size={20} /> : number === '03' ? <CreditCard size={20} /> : <Ticket size={20} />}</div><h3>{title}</h3><p>{copy}</p></article>)}</div>
-          <div className="disclaimer-panel"><ShieldCheck size={20} /><div><strong>Important: this is a simulation</strong><p>Instant Builds does not connect to a sportsbook or place wagers. A booking reference confirms only that a simulated slip was created on this platform.</p></div></div>
+          <div className="disclaimer-panel"><ShieldCheck size={20} /><div><strong>Booking references do not place real bets</strong><p>Instant Bets does not connect to a sportsbook or place wagers. A booking reference confirms only that a live slip was created on this platform.</p></div></div>
           <button className="button button-green" onClick={() => goTo('home')}>Browse today’s games <ArrowRight size={15} /></button>
         </section>}
 
         {page === 'community' && <section className="page-section community-page">
-          <div className="community-intro"><div><span className="section-kicker">THE TOUCHLINE</span><h1>Community <span className="online-indicator" /></h1><p>Official updates from the Instant Builds team.</p></div><span className="read-only-pill"><LockKeyhole size={13} /> Read-only channel</span></div>
-          <div className="channel-banner"><div className="channel-avatar"><span className="brand-mark"><Zap size={16} fill="currentColor" /></span></div><div><strong>Instant Builds · Official</strong><span><Check size={11} /> Verified administrator <i /> {announcements.length} updates</span></div></div>
-          <div className="announcement-feed">{[...announcements].sort((a, b) => Number(b.pinned) - Number(a.pinned)).map((announcement) => <article className="announcement" key={announcement.id}><div className="announcement-avatar">IB</div><div className="announcement-content"><div className="announcement-meta"><strong>Instant Builds <span className="verified-tick"><Check size={9} /></span></strong><time>{formatAnnouncementDate(announcement.createdAt)}</time>{announcement.pinned && <span className="pin-tag"><Pin size={11} /> Pinned</span>}</div><p>{announcement.text}</p>{announcement.image && <img className="announcement-image" src={announcement.image} alt="Administrator update" />}<div className="announcement-bottom"><ShieldCheck size={12} /> Official update</div></div></article>)}</div>
+          <div className="community-intro"><div><span className="section-kicker">THE TOUCHLINE</span><h1>Community <span className="online-indicator" /></h1><p>Official updates from the Instant Bets team.</p></div><span className="read-only-pill"><LockKeyhole size={13} /> Read-only channel</span></div>
+          <div className="channel-banner"><div className="channel-avatar"><span className="brand-mark"><Zap size={16} fill="currentColor" /></span></div><div><strong>Instant Bets · Official</strong><span><Check size={11} /> Verified administrator <i /> {announcements.length} updates</span></div></div>
+          <div className="announcement-feed">{[...announcements].sort((a, b) => Number(b.pinned) - Number(a.pinned)).map((announcement) => <article className="announcement" key={announcement.id}><div className="announcement-avatar">IB</div><div className="announcement-content"><div className="announcement-meta"><strong>Instant Bets <span className="verified-tick"><Check size={9} /></span></strong><time>{formatAnnouncementDate(announcement.createdAt)}</time>{announcement.pinned && <span className="pin-tag"><Pin size={11} /> Pinned</span>}</div><p>{announcement.text}</p>{announcement.image && <img className="announcement-image" src={announcement.image} alt="Administrator update" />}<div className="announcement-bottom"><ShieldCheck size={12} /> Official update</div></div></article>)}</div>
           <div className="read-only-foot"><LockKeyhole size={13} /> This channel is published by administrators. Replies and messages are disabled.</div>
         </section>}
 
@@ -1073,15 +1249,22 @@ function App() {
             <button className="dashboard-back" onClick={() => goTo('home')}><ArrowRight size={15} /> Browse today’s fixtures</button>
           </aside>
           <div className="dashboard-main">
-            <div className="dashboard-heading"><div><span className="section-kicker">YOUR INSTANT BUILDS</span><h1>{dashboardTab === 'Overview' ? `Welcome back, ${user.name.split(' ')[0]}` : dashboardTab}</h1><p>{dashboardTab === 'Overview' ? 'A quick look at your matchday activity.' : 'Your account, all in one place.'}</p></div><button className="header-icon dashboard-bell" aria-label="Community updates" onClick={() => goTo('community')}><Bell size={17} /><span /></button></div>
+            <div className="dashboard-heading"><div><span className="section-kicker">YOUR INSTANT BETS</span><h1>{dashboardTab === 'Overview' ? `Welcome back, ${user.name.split(' ')[0]}` : dashboardTab}</h1><p>{dashboardTab === 'Overview' ? 'A quick look at your matchday activity.' : 'Your account, all in one place.'}</p></div><button className="header-icon dashboard-bell" aria-label="Community updates" onClick={() => goTo('community')}><Bell size={17} /><span /></button></div>
             {dashboardTab === 'Overview' && <>
-              <div className="dashboard-stats"><StatCard icon={<ShoppingBag size={17} />} label="Total orders" value={myOrders.length.toString().padStart(2, '0')} detail="Across your account" /><StatCard icon={<Ticket size={17} />} label="Active bookings" value={myBookings.filter((booking) => booking.status.startsWith('Active')).length.toString().padStart(2, '0')} detail="Simulated slips" /><StatCard icon={<Trophy size={17} />} label="Predictions unlocked" value={purchasedGames.length.toString().padStart(2, '0')} detail="Paid & verified" /></div>
+              <div className="dashboard-stats"><StatCard icon={<ShoppingBag size={17} />} label="Total orders" value={myOrders.length.toString().padStart(2, '0')} detail="Across your account" /><StatCard icon={<Ticket size={17} />} label="Active bookings" value={myBookings.filter((booking) => booking.status.startsWith('Active')).length.toString().padStart(2, '0')} detail="live slips" /><StatCard icon={<Trophy size={17} />} label="Predictions unlocked" value={purchasedGames.length.toString().padStart(2, '0')} detail="Paid & verified" /></div>
               <div className="dashboard-panels"><div className="dashboard-panel"><div className="panel-title"><div><h3>Recent orders</h3><p>Your latest purchase activity</p></div><button className="text-button" onClick={() => setDashboardTab('My Orders')}>View all <ArrowRight size={13} /></button></div>{myOrders.length ? myOrders.slice(0, 3).map((order) => <OrderRow key={order.id} order={order} games={games} />) : <div className="panel-empty"><ShoppingBag size={22} /><span>Your order history will appear here.</span><button className="text-button" onClick={() => goTo('home')}>Explore picks <ArrowRight size={13} /></button></div>}</div>
-              <div className="dashboard-panel updates-panel"><div className="panel-title"><div><h3>Latest from the team</h3><p>Official matchday updates</p></div><button className="text-button" onClick={() => goTo('community')}>Community <ArrowRight size={13} /></button></div>{announcements.slice(0, 2).map((announcement) => <div className="mini-announcement" key={announcement.id}><span className="mini-dot" /><div><strong>{announcement.pinned ? 'Pinned update' : 'Instant Builds team'}</strong><p>{announcement.text}</p><small>{announcement.createdAt}</small></div></div>)}</div></div>
+              <div className="dashboard-panel updates-panel"><div className="panel-title"><div><h3>Latest from the team</h3><p>Official matchday updates</p></div><button className="text-button" onClick={() => goTo('community')}>Community <ArrowRight size={13} /></button></div>{announcements.slice(0, 2).map((announcement) => <div className="mini-announcement" key={announcement.id}><span className="mini-dot" /><div><strong>{announcement.pinned ? 'Pinned update' : 'Instant Bets team'}</strong><p>{announcement.text}</p><small>{announcement.createdAt}</small></div></div>)}</div></div>
             </>}
-            {dashboardTab === 'My Orders' && <div className="dashboard-panel full-panel"><div className="panel-title"><div><h3>Order history</h3><p>Manual payment and fulfilment updates</p></div></div>{myOrders.length ? myOrders.map((order) => <OrderRow key={order.id} order={order} games={games} expanded />) : <div className="panel-empty"><ShoppingBag size={22} /><span>No orders yet.</span><button className="text-button" onClick={() => goTo('home')}>Browse predictions <ArrowRight size={13} /></button></div>}</div>}
-            {dashboardTab === 'My Bookings' && <div className="dashboard-panel full-panel"><div className="panel-title"><div><h3>Booking slips</h3><p>Simulation references — no real wagers are placed.</p></div></div>{myBookings.length ? myBookings.map((booking) => <BookingRow key={booking.id} booking={booking} games={games} />) : <div className="panel-empty"><Ticket size={22} /><span>No simulated bookings yet. Unlock predictions from a paid order first.</span></div>}</div>}
-            {dashboardTab === 'My Predictions' && <div className="dashboard-panel full-panel"><div className="panel-title"><div><h3>Your predictions</h3><p>Only predictions from verified orders are unlocked.</p></div><span className="pred-count">{purchasedGames.length} unlocked</span></div>{purchasedGames.length ? <><div className="prediction-table">{purchasedGames.map((game) => <div className="prediction-item" key={game.id}><div><strong>{game.home} <span>vs</span> {game.away}</strong><small>{game.league} · {game.kickoff}</small></div><span className="score-pill">{game.score}</span><button className={bookingSelection.includes(game.id) ? 'booking-select selected' : 'booking-select'} onClick={() => setBookingSelection((current) => current.includes(game.id) ? current.filter((id) => id !== game.id) : [...current, game.id])}>{bookingSelection.includes(game.id) ? <Check size={13} /> : <Plus size={13} />} {bookingSelection.includes(game.id) ? 'Selected' : 'Add to slip'}</button></div>)}</div><div className="booking-action"><span><Ticket size={15} /> {bookingSelection.length} selected for simulated slip</span><button className="button button-green" disabled={!bookingSelection.length} onClick={createBooking}>Create simulation <ArrowRight size={14} /></button></div></> : <div className="panel-empty"><LockKeyhole size={22} /><span>Predictions will unlock when an administrator verifies your payment.</span><button className="text-button" onClick={() => setDashboardTab('My Orders')}>View my orders <ArrowRight size={13} /></button></div>}</div>}
+            {dashboardTab === 'My Orders' && <div className="dashboard-panel full-panel"><div className="panel-title"><div><h3>Order history</h3><p>Use a reference after your payment has been confirmed.</p></div></div>{myOrders.length ? myOrders.map((order) => <OrderRow key={order.id} order={order} games={games} expanded onBookWithReference={(reference) => { setBookingOrderReference(reference); setDashboardTab('My Bookings') }} isBooked={myBookings.some((booking) => booking.orderId === order.id)} />) : <div className="panel-empty"><ShoppingBag size={22} /><span>No orders yet.</span><button className="text-button" onClick={() => goTo('home')}>Browse predictions <ArrowRight size={13} /></button></div>}</div>}
+            {dashboardTab === 'My Bookings' && <div className="dashboard-panel full-panel"><div className="panel-title"><div><h3>Booking slips</h3><p>Use the order reference for a confirmed payment. </p></div></div>
+              <form className="booking-reference-form" onSubmit={(event) => { event.preventDefault(); void createBookingFromOrderReference() }}>
+                <label htmlFor="booking-order-reference">Confirmed order reference</label>
+                <div><input id="booking-order-reference" value={bookingOrderReference} onChange={(event) => setBookingOrderReference(event.target.value)} placeholder="Enter the reference shown in My Orders" autoComplete="off" /><button className="button button-green" type="submit" disabled={!bookingOrderReference.trim() || isCreatingBooking}>{isCreatingBooking ? 'Creating…' : 'Book this order'} <ArrowRight size={14} /></button></div>
+              </form>
+              {confirmedOrdersToBook.length > 0 && <div className="booking-ready-orders"><strong>Confirmed orders ready to book</strong>{confirmedOrdersToBook.map((order) => <div key={order.id}><span><b>#{order.id}</b><small>{order.gameIds.length} {order.gameIds.length === 1 ? 'game' : 'games'} · {order.status}</small></span><button className="text-button" onClick={() => setBookingOrderReference(order.id)}>Use reference <ArrowRight size={13} /></button></div>)}</div>}
+              {myBookings.length ? myBookings.map((booking) => <BookingRow key={booking.id} booking={booking} games={games} predictionScores={predictionScores} />) : <div className="panel-empty"><Ticket size={22} /><span>No live bookings yet. Confirmed order references will appear here after payment is verified.</span></div>}
+            </div>}
+            {dashboardTab === 'My Predictions' && <div className="dashboard-panel full-panel"><div className="panel-title"><div><h3>Your predictions</h3><p>Only predictions from verified orders are unlocked.</p></div><span className="pred-count">{purchasedGames.length} unlocked</span></div>{purchasedGames.length ? <><div className="prediction-table">{purchasedGames.map((game) => <div className="prediction-item" key={game.id}><div><strong>{game.home} <span>vs</span> {game.away}</strong><small>{game.league} · {game.kickoff}</small></div><span className="score-pill">{game.score}</span></div>)}</div><div className="booking-action"><span><Ticket size={15} /> Book all games from a confirmed order using its reference.</span><button className="button button-green" onClick={() => setDashboardTab('My Bookings')}>Go to bookings <ArrowRight size={14} /></button></div></> : <div className="panel-empty"><LockKeyhole size={22} /><span>Predictions will unlock when an administrator verifies your payment.</span><button className="text-button" onClick={() => setDashboardTab('My Orders')}>View my orders <ArrowRight size={13} /></button></div>}</div>}
             {dashboardTab === 'Profile Settings' && activeProfileDraft && <div className="dashboard-panel profile-panel"><div className="panel-title"><div><h3>Your details</h3><p>Keep your account and Telegram contact up to date.</p></div></div><form onSubmit={(event) => { event.preventDefault(); saveProfile() }}><label>Full name<input value={activeProfileDraft.name} onChange={(event) => setProfileDraft({ ...activeProfileDraft, name: event.target.value })} /></label><label>Email address<input value={user.email} disabled /></label><label>Telegram username<input value={activeProfileDraft.telegram} onChange={(event) => setProfileDraft({ ...activeProfileDraft, telegram: event.target.value })} placeholder="@yourusername" /></label>            <div className="profile-password-note"><LockKeyhole size={15} /><span>Password changes are managed through the secure password reset flow.</span></div><button className="button button-green" type="submit">Save changes <Check size={15} /></button></form></div>}
           </div>
         </section>}
@@ -1119,18 +1302,22 @@ function App() {
               <div className="dashboard-panel admin-table-panel">
                 <div className="panel-title">
                   <div><h3>Daily games</h3><p>Add and publish fixtures. All prices use {activeCurrency}.</p></div>
-                  <button className="button button-green" onClick={() => setNewGameOpen((open) => !open)}><Plus size={14} /> Add game</button>
+                  <button className="button button-green" onClick={() => { logoLookupRequestIds.current.home += 1; logoLookupRequestIds.current.away += 1; setNewGameLogos({ home: '', away: '' }); setTeamLogoLookup({ home: '', away: '' }); setNewGameOpen((open) => !open) }}><Plus size={14} /> Add game</button>
                 </div>
                 {newGameOpen && (
                   <form className="quick-add-form" onSubmit={(event) => { event.preventDefault(); addGame(new FormData(event.currentTarget)) }}>
-                    <input name="home" placeholder="Home team" required />
-                    <input name="away" placeholder="Away team" required />
+                    <input name="home" placeholder="Home team" onChange={() => clearNewTeamLogo('home')} onBlur={(event) => void searchTeamLogo(event.currentTarget, 'home', 'new')} required />
+                    <input name="away" placeholder="Away team" onChange={() => clearNewTeamLogo('away')} onBlur={(event) => void searchTeamLogo(event.currentTarget, 'away', 'new')} required />
                     <select name="league">{leagues.slice(1).map((league) => <option key={league}>{league === 'Other' ? 'Other competitions' : league}</option>)}</select>
                     <input name="matchDate" type="date" defaultValue={TODAY_ISO} required />
                     <input name="kickoff" type="time" defaultValue="18:00" required />
                     <input name="score" placeholder="Score e.g. 2–1" required />
                     <input name="price" type="number" step="0.01" min="0.01" placeholder={`Price (${activeCurrency})`} aria-label={`Price in ${activeCurrency}`} required />
-                    <button className="button button-green" type="submit">Publish match</button>
+                    <div className="quick-team-logos" aria-live="polite">
+                      <div>{newGameLogos.home && <img src={newGameLogos.home} alt="Home team badge preview" />}<span>Home badge<small>{teamLogoLookup.home || 'Searches when you leave the team name field'}</small></span></div>
+                      <div>{newGameLogos.away && <img src={newGameLogos.away} alt="Away team badge preview" />}<span>Away badge<small>{teamLogoLookup.away || 'Searches when you leave the team name field'}</small></span></div>
+                    </div>
+                    <button className="button button-green" type="submit" disabled={teamLogoLookup.home === 'Searching online…' || teamLogoLookup.away === 'Searching online…'}>Publish match</button>
                   </form>
                 )}
                 <div className="admin-game-list">
@@ -1141,7 +1328,7 @@ function App() {
                       <span className="score-pill">{game.score}</span>
                       <span className="admin-price">{formatMoney(game.price)}</span>
                       <button className={game.published && !isGameArchived(game) ? 'published-label' : 'unpublished-label'} disabled={isGameArchived(game)} onClick={() => void toggleGamePublication(game)}>{isGameArchived(game) ? 'Archived' : game.published ? 'Published' : 'Hidden'}</button>
-                      <button className="icon-remove" aria-label="Edit game" onClick={() => setEditingGame(game)}><Pencil size={14} /></button>
+                      <button className="icon-remove" aria-label="Edit game" onClick={() => { setTeamLogoLookup({ home: '', away: '' }); setEditingGame(game) }}><Pencil size={14} /></button>
                       <button className="icon-remove" aria-label={game.archived ? 'Restore archived game' : 'Archive game'} onClick={() => void toggleGameArchive(game)}><Archive size={14} /></button>
                     </div>
                   ))}
@@ -1149,12 +1336,12 @@ function App() {
               </div>
             )}
             {adminTab === 'Orders' && <div className="dashboard-panel admin-table-panel"><div className="panel-title"><div><h3>All orders</h3><p>Review customer information and payment status.</p></div><span className="pred-count">{orders.length} total</span></div>{orders.length ? orders.map((order) => <OrderRow key={order.id} order={order} games={games} admin expanded onStatusChange={updateOrder} customer={users.find((item) => item.id === order.userId)} />) : <div className="panel-empty"><ShoppingBag size={22} /><span>Orders from customers will appear here.</span></div>}</div>}
-            {adminTab === 'Bookings' && <div className="dashboard-panel admin-table-panel"><div className="panel-title"><div><h3>Booking simulations</h3><p>Search and manage reference statuses.</p></div><label className="search-field admin-search"><Search size={14} /><input placeholder="Search reference or user" value={adminSearch} onChange={(event) => setAdminSearch(event.target.value)} /></label></div>{bookings.filter((booking) => `${booking.id} ${users.find((item) => item.id === booking.userId)?.name ?? ''}`.toLowerCase().includes(adminSearch.toLowerCase())).map((booking) => <BookingRow key={booking.id} booking={booking} games={games} admin onStatusChange={updateBooking} customer={users.find((item) => item.id === booking.userId)} />)}</div>}
+            {adminTab === 'Bookings' && <div className="dashboard-panel admin-table-panel"><div className="panel-title"><div><h3>Booking Lives</h3><p>Search and manage reference statuses.</p></div><label className="search-field admin-search"><Search size={14} /><input placeholder="Search reference or user" value={adminSearch} onChange={(event) => setAdminSearch(event.target.value)} /></label></div>{bookings.filter((booking) => `${booking.id} ${users.find((item) => item.id === booking.userId)?.name ?? ''}`.toLowerCase().includes(adminSearch.toLowerCase())).map((booking) => <BookingRow key={booking.id} booking={booking} games={games} predictionScores={predictionScores} admin onStatusChange={updateBooking} customer={users.find((item) => item.id === booking.userId)} />)}</div>}
             {adminTab === 'Users' && <div className="dashboard-panel admin-table-panel"><div className="panel-title"><div><h3>Registered users</h3><p>Account directory and activity at a glance.</p></div><label className="search-field admin-search"><Search size={14} /><input placeholder="Search name or email" value={adminSearch} onChange={(event) => setAdminSearch(event.target.value)} /></label></div>{users.filter((item) => item.role === 'user' && `${item.name} ${item.email}`.toLowerCase().includes(adminSearch.toLowerCase())).map((member) => <div className="user-admin-row" key={member.id}><span className="avatar">{initials(member.name)}</span><div><strong>{member.name}</strong><small>{member.email}{member.telegram && ` · ${member.telegram}`}</small></div><span className="member-count">{orders.filter((order) => order.userId === member.id).length} orders</span><button className={member.active === false ? 'user-active suspended' : 'user-active'} onClick={() => void toggleUserActive(member)}><i /> {member.active === false ? 'Suspended' : 'Active'}</button></div>)}</div>}
             {adminTab === 'Community' && <div className="admin-community-layout"><div className="dashboard-panel announcement-compose"><div className="panel-title"><div><h3>{editingAnnouncementId ? 'Edit update' : 'Publish an update'}</h3><p>Posts are visible to every visitor.</p></div></div><textarea value={newAnnouncement} onChange={(event) => setNewAnnouncement(event.target.value)} placeholder="Share a matchday update..." rows={5} /><label className="upload-field">Attach an image<input type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (!file) return; if (file.size > 1024 * 1024) { setToast('Choose an image smaller than 1 MB.'); event.target.value = ''; return } const reader = new FileReader(); reader.onload = () => { if (typeof reader.result === 'string') setAnnouncementImage(reader.result) }; reader.onerror = () => setToast('The image could not be read. Please choose another file.'); reader.readAsDataURL(file) }} /></label>{announcementImage && <div className="image-preview"><img src={announcementImage} alt="Announcement preview" /><button className="icon-remove" onClick={() => setAnnouncementImage('')} aria-label="Remove image"><X size={14} /></button></div>}<button className="button button-green" disabled={!newAnnouncement.trim()} onClick={() => void createAnnouncement()}><Send size={14} /> {editingAnnouncementId ? 'Save update' : 'Publish update'}</button>{editingAnnouncementId && <button className="cancel-edit" onClick={() => { setEditingAnnouncementId(null); setNewAnnouncement(''); setAnnouncementImage('') }}>Cancel edit</button>}<div className="read-only-foot"><LockKeyhole size={13} /> Community is read-only for members.</div></div><div className="dashboard-panel"><div className="panel-title"><div><h3>Published updates</h3><p>{announcements.length} in the channel</p></div></div>{announcements.map((announcement) => <div className="admin-announcement-row" key={announcement.id}><div><small>{formatAnnouncementDate(announcement.createdAt)}</small><p>{announcement.text}</p></div><button className="pin-button" onClick={() => { setEditingAnnouncementId(announcement.id); setNewAnnouncement(announcement.text); setAnnouncementImage(announcement.image ?? '') }} aria-label="Edit announcement"><Pencil size={14} /></button><button className={announcement.pinned ? 'pin-button pinned' : 'pin-button'} onClick={() => void toggleAnnouncementPin(announcement)} aria-label={announcement.pinned ? 'Unpin announcement' : 'Pin announcement'}><Pin size={14} /></button><button className="icon-remove" onClick={() => void deleteAnnouncement(announcement.id)} aria-label="Delete announcement"><Trash2 size={14} /></button></div>)}</div></div>}
             {adminTab === 'Settings' && (
               <div className="dashboard-panel profile-panel">
-                <div className="panel-title"><div><h3>Platform settings</h3><p>Operational details for your Instant Builds instance.</p></div></div>
+                <div className="panel-title"><div><h3>Platform settings</h3><p>Operational details for your Instant Bets instance.</p></div></div>
                 <label className="settings-line currency-setting">
                   <span><strong>Game price currency</strong><small>Applies to all current and future game prices.</small></span>
                   <select className="currency-select" value={activeCurrency} onChange={(event) => void updatePlatformCurrency(event.target.value)}>
@@ -1163,7 +1350,7 @@ function App() {
                 </label>
                 <div className="settings-line"><div><strong>Manual payment contact</strong><small>Telegram is the only customer communication channel.</small></div><span className="setting-value">@instantbuilds_support</span></div>
                 <div className="settings-line"><div><strong>Prediction access</strong><small>Unlocked after an administrator marks an order as paid.</small></div><span className="setting-value">Manual review</span></div>
-                <div className="settings-line"><div><strong>Booking mode</strong><small>Bookings are reference-only simulations; no bets are placed.</small></div><span className="setting-value">Simulation only</span></div>
+                <div className="settings-line"><div><strong>Booking mode</strong><small>Bookings are reference-only Lives; no bets are placed.</small></div><span className="setting-value">Live only</span></div>
                 <div className="settings-warning"><ShieldCheck size={15} /><span>Supabase protects account data and prediction access with row-level security.</span></div>
               </div>
             )}
@@ -1172,7 +1359,7 @@ function App() {
         </>}
       </main>
 
-      {page !== 'admin-auth' && <footer className="site-footer"><button className="footer-brand" onClick={() => goTo('home')}><span className="brand-mark"><Zap size={16} fill="currentColor" /></span><span className="brand-name">Instant <span>Builds</span></span></button><span>Premium football picks, delivered daily.</span><div><button onClick={() => goTo('how')}>How it works</button><button onClick={() => goTo('community')}>Community</button><button onClick={openAdminPage}>Admin access</button><span>© 2026 Instant Builds</span></div></footer>}
+      {page !== 'admin-auth' && <footer className="site-footer"><button className="footer-brand" onClick={() => goTo('home')}><span className="brand-mark"><Zap size={16} fill="currentColor" /></span><span className="brand-name">Instant <span>Bets</span></span></button><span>Premium football picks, delivered daily.</span><div><button onClick={() => goTo('how')}>How it works</button><button onClick={() => goTo('community')}>Community</button><button onClick={openAdminPage}>Admin access</button><span>© 2026 Instant Bets</span></div></footer>}
 
       {editingGame && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setEditingGame(null) }}>
@@ -1181,20 +1368,20 @@ function App() {
             <span className="section-kicker">MATCHDAY MANAGEMENT</span><h2>Edit fixture</h2><p>Update the match details and correct-score selection.</p>
             <form onSubmit={(event) => { event.preventDefault(); updateGame(new FormData(event.currentTarget)) }}>
               <div className="game-editor-grid">
-                <label>Home team<input name="home" defaultValue={editingGame.home} required /></label>
-                <label>Away team<input name="away" defaultValue={editingGame.away} required /></label>
+                <label>Home team<input name="home" value={editingGame.home} onChange={(event) => clearEditedTeamLogo('home', event.target.value)} onBlur={(event) => void searchTeamLogo(event.currentTarget, 'home', 'edit')} required /></label>
+                <label>Away team<input name="away" value={editingGame.away} onChange={(event) => clearEditedTeamLogo('away', event.target.value)} onBlur={(event) => void searchTeamLogo(event.currentTarget, 'away', 'edit')} required /></label>
                 <label>Competition<select name="league" defaultValue={editingGame.league === 'Other' ? 'Other competitions' : editingGame.league}>{leagues.slice(1).map((league) => <option key={league}>{league === 'Other' ? 'Other competitions' : league}</option>)}</select></label>
                 <label>Match date<input name="matchDate" type="date" defaultValue={editingGame.matchDate ?? TODAY_ISO} required /></label>
                 <label>Kickoff<input name="kickoff" type="time" defaultValue={editingGame.kickoff} required /></label>
-                <label>Correct score<input name="score" defaultValue={editingGame.score} required /></label>
+                <label>Correct score<input name="score" defaultValue={editingGame.score} required /><small>Changes update the score shown to customers who bought this game.</small></label>
                 <label>Price ({activeCurrency})<input name="price" type="number" step="0.01" min="0.01" defaultValue={editingGame.price} required /></label>
               </div>
               <div className="game-logo-inputs">
-                <label>Home team logo<input type="file" accept="image/*" onChange={(event) => loadTeamLogo(event.target.files?.[0], 'homeLogo')} />{editingGame.homeLogo && <img src={editingGame.homeLogo} alt="Home logo preview" />}</label>
-                <label>Away team logo<input type="file" accept="image/*" onChange={(event) => loadTeamLogo(event.target.files?.[0], 'awayLogo')} />{editingGame.awayLogo && <img src={editingGame.awayLogo} alt="Away logo preview" />}</label>
+                <label>Home team logo<input type="file" accept="image/*" onChange={(event) => loadTeamLogo(event.target.files?.[0], 'homeLogo')} />{editingGame.homeLogo && <img src={editingGame.homeLogo} alt="Home logo preview" />}<small>{teamLogoLookup.home || 'Search starts when you leave the team name field.'}</small></label>
+                <label>Away team logo<input type="file" accept="image/*" onChange={(event) => loadTeamLogo(event.target.files?.[0], 'awayLogo')} />{editingGame.awayLogo && <img src={editingGame.awayLogo} alt="Away logo preview" />}<small>{teamLogoLookup.away || 'Search starts when you leave the team name field.'}</small></label>
               </div>
               <label className="publish-toggle"><input name="published" type="checkbox" defaultChecked={editingGame.published && !isGameArchived(editingGame)} /> Publish this game to the fixtures page</label>
-              <button className="button button-green auth-submit" type="submit">Save fixture <Check size={15} /></button>
+              <button className="button button-green auth-submit" type="submit" disabled={teamLogoLookup.home === 'Searching online…' || teamLogoLookup.away === 'Searching online…'}>Save fixture <Check size={15} /></button>
             </form>
           </div>
         </div>
@@ -1206,7 +1393,7 @@ function App() {
             <div className="auth-logo"><span className="brand-mark"><Zap size={16} fill="currentColor" /></span></div>
             <span className="section-kicker">{authMode === 'signin' ? 'WELCOME BACK' : authMode === 'signup' ? 'JOIN THE COMMUNITY' : 'ACCOUNT RECOVERY'}</span>
             <h2>{authMode === 'signin' ? 'Good to see you.' : authMode === 'signup' ? 'Make matchday yours.' : isRecoverySession ? 'Choose a new password.' : 'Reset your password.'}</h2>
-            <p>{authMode === 'signin' ? 'Sign in to pick up where you left off.' : authMode === 'signup' ? 'Create an account to save predictions and track orders.' : isRecoverySession ? 'Set a new password for your Instant Builds account.' : 'We’ll email you a secure password reset link.'}</p>
+            <p>{authMode === 'signin' ? 'Sign in to pick up where you left off.' : authMode === 'signup' ? 'Create an account to save predictions and track orders.' : isRecoverySession ? 'Set a new password for your Instant Bets account.' : 'We’ll email you a secure password reset link.'}</p>
             <form onSubmit={async (event) => { event.preventDefault(); await handleAuth(new FormData(event.currentTarget)) }}>
               {authMode === 'signup' && <label>Full name<input name="name" autoComplete="name" placeholder="Your name" required /></label>}
               {(authMode !== 'reset' || !isRecoverySession) && <label>Email address<input name="email" type="email" autoComplete="email" placeholder="you@example.com" required /></label>}
@@ -1215,13 +1402,13 @@ function App() {
               <button className="button button-green auth-submit" type="submit">{authMode === 'signin' ? 'Sign in' : authMode === 'signup' ? 'Create account' : isRecoverySession ? 'Save new password' : 'Send reset link'} <ArrowRight size={15} /></button>
             </form>
             {authMode === 'signin' && <button className="forgot-password" onClick={() => { setAuthMode('reset'); setError('') }}>Forgot password?</button>}
-            <div className="auth-switch">{authMode === 'signup' ? 'Already have an account?' : 'New to Instant Builds?'} <button onClick={() => { setAuthMode(authMode === 'signup' || authMode === 'reset' ? 'signin' : 'signup'); setIsRecoverySession(false); setError('') }}>{authMode === 'signup' || authMode === 'reset' ? 'Sign in' : 'Create account'}</button></div>
+            <div className="auth-switch">{authMode === 'signup' ? 'Already have an account?' : 'New to Instant Bets?'} <button onClick={() => { setAuthMode(authMode === 'signup' || authMode === 'reset' ? 'signin' : 'signup'); setIsRecoverySession(false); setError('') }}>{authMode === 'signup' || authMode === 'reset' ? 'Sign in' : 'Create account'}</button></div>
             <div className="auth-note"><LockKeyhole size={12} /> Authentication is secured by Supabase.</div>
           </div>
         </div>
       )}
 
-      {checkoutOrder && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setCheckoutOrder(null) }}><div className="order-modal"><button className="modal-close" aria-label="Close" onClick={() => setCheckoutOrder(null)}><X size={17} /></button><span className="success-icon"><Check size={21} /></span><span className="section-kicker">ORDER CREATED</span><h2>Your order is in.</h2><p className="order-modal-copy">Your selections are reserved while payment is verified manually.</p><div className="order-reference"><span>ORDER REFERENCE</span><strong>{checkoutOrder.id}</strong></div><div className="payment-instructions"><strong><CreditCard size={15} /> Complete payment via Telegram</strong><p>Contact the Instant Builds admin with your order reference. Your predictions unlock once payment is confirmed.</p></div><a className="button button-green telegram-button" href="https://t.me/instantbuilds_support" target="_blank" rel="noreferrer">Contact admin on Telegram <ArrowUpRight size={15} /></a><button className="order-modal-dashboard" onClick={() => { setCheckoutOrder(null); setPage('dashboard'); setDashboardTab('My Orders') }}>View order in my dashboard <ArrowRight size={14} /></button></div></div>}
+      {checkoutOrder && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setCheckoutOrder(null) }}><div className="order-modal"><button className="modal-close" aria-label="Close" onClick={() => setCheckoutOrder(null)}><X size={17} /></button><span className="success-icon"><Check size={21} /></span><span className="section-kicker">ORDER CREATED</span><h2>Your order is in.</h2><p className="order-modal-copy">Your selections are reserved while payment is verified manually.</p><div className="order-reference"><span>ORDER REFERENCE</span><strong>{checkoutOrder.id}</strong></div><div className="payment-instructions"><strong><CreditCard size={15} /> Complete payment via Telegram</strong><p>Contact the Instant Bets admin with your order reference. Your predictions unlock once payment is confirmed.</p></div><a className="button button-green telegram-button" href="https://t.me/instantbuilds_support" target="_blank" rel="noreferrer">Contact admin on Telegram <ArrowUpRight size={15} /></a><button className="order-modal-dashboard" onClick={() => { setCheckoutOrder(null); setPage('dashboard'); setDashboardTab('My Orders') }}>View order in my dashboard <ArrowRight size={14} /></button></div></div>}
       {toast && <div className="toast"><CheckCircle2 size={16} />{toast}</div>}
     </div>
   )
@@ -1231,14 +1418,15 @@ function StatCard({ icon, label, value, detail }: { icon: ReactNode; label: stri
   return <article className="stat-card"><span className="stat-icon">{icon}</span><span className="stat-label">{label}</span><strong>{value}</strong><small>{detail}</small></article>
 }
 
-function OrderRow({ order, games, expanded = false, admin = false, customer, onStatusChange }: { order: Order; games: Game[]; expanded?: boolean; admin?: boolean; customer?: UserProfile; onStatusChange?: (id: string, status: OrderStatus) => void }) {
+function OrderRow({ order, games, expanded = false, admin = false, customer, onStatusChange, onBookWithReference, isBooked = false }: { order: Order; games: Game[]; expanded?: boolean; admin?: boolean; customer?: UserProfile; onStatusChange?: (id: string, status: OrderStatus) => void; onBookWithReference?: (reference: string) => void; isBooked?: boolean }) {
   const matchNames = order.gameIds.map((id) => order.gameSnapshots?.find((game) => game.id === id) ?? games.find((game) => game.id === id)).filter((game): game is Game => Boolean(game)).map((game) => `${game.home} v ${game.away}`)
-  return <div className={`order-row ${expanded ? 'expanded' : ''}`}><div className="order-id-cell"><span className="order-id">#{order.id}</span><small>{shortDate(order.createdAt)}{customer ? ` · ${customer.name}` : ''}</small>{expanded && <span className="order-matches">{matchNames.join(' · ') || 'Archived match'}</span>}</div><strong className="order-amount">{money(order.total, order.currency ?? 'NGN')}</strong><span className={`status-pill status-${order.status.toLowerCase().replaceAll(' ', '-')}`}>{order.status}</span>{admin && onStatusChange ? <select className="status-select" value={order.status} onChange={(event) => onStatusChange(order.id, event.target.value as OrderStatus)} aria-label="Update order status">{['Pending Payment', 'Paid', 'Processing', 'Completed', 'Cancelled'].map((status) => <option key={status}>{status}</option>)}</select> : <span className="order-count">{order.gameIds.length} {order.gameIds.length === 1 ? 'pick' : 'picks'}</span>}</div>
+  const canBookWithReference = ['Paid', 'Processing', 'Completed'].includes(order.status) && onBookWithReference
+  return <div className={`order-row ${expanded ? 'expanded' : ''}`}><div className="order-id-cell"><span className="order-id">#{order.id}</span><small>{shortDate(order.createdAt)}{customer ? ` · ${customer.name}` : ''}</small>{expanded && <span className="order-matches">{matchNames.join(' · ') || 'Archived match'}</span>}{canBookWithReference && (isBooked ? <span className="order-booked-note">Booking created for this reference</span> : <button className="order-book-action" onClick={() => onBookWithReference(order.id)}>Use reference to book <ArrowRight size={12} /></button>)}</div><strong className="order-amount">{money(order.total, order.currency ?? 'NGN')}</strong><span className={`status-pill status-${order.status.toLowerCase().replaceAll(' ', '-')}`}>{order.status}</span>{admin && onStatusChange ? <select className="status-select" value={order.status} onChange={(event) => onStatusChange(order.id, event.target.value as OrderStatus)} aria-label="Update order status">{['Pending Payment', 'Paid', 'Processing', 'Completed', 'Cancelled'].map((status) => <option key={status}>{status}</option>)}</select> : <span className="order-count">{order.gameIds.length} {order.gameIds.length === 1 ? 'pick' : 'picks'}</span>}</div>
 }
 
-function BookingRow({ booking, games, admin = false, customer, onStatusChange }: { booking: Booking; games: Game[]; admin?: boolean; customer?: UserProfile; onStatusChange?: (id: string, status: string) => void }) {
-  const matchNames = booking.gameIds.map((id) => booking.gameSnapshots?.find((game) => game.id === id) ?? games.find((game) => game.id === id)).filter((game): game is Game => Boolean(game))
-  return <div className="booking-row"><div className="booking-ref-icon"><Ticket size={16} /></div><div className="booking-main"><strong>{booking.id}</strong><small>{shortDate(booking.createdAt)}{customer ? ` · ${customer.name}` : ''}</small><div className="booking-matches">{matchNames.length ? matchNames.map((game) => <span key={game.id}>{game.home} <b>{game.score}</b> {game.away}</span>) : <span>Archived selections</span>}</div></div>{admin && onStatusChange ? <select className="status-select" value={booking.status} onChange={(event) => onStatusChange(booking.id, event.target.value)} aria-label="Update booking status"><option>Active · simulated</option><option>Settled</option><option>Cancelled</option></select> : <span className={`status-pill status-${statusClassName(booking.status)}`}>{booking.status}</span>}</div>
+function BookingRow({ booking, games, predictionScores, admin = false, customer, onStatusChange }: { booking: Booking; games: Game[]; predictionScores?: Record<string, string>; admin?: boolean; customer?: UserProfile; onStatusChange?: (id: string, status: string) => void }) {
+  const matchNames = booking.gameIds.map((id) => booking.gameSnapshots?.find((game) => game.id === id) ?? games.find((game) => game.id === id)).filter((game): game is Game => Boolean(game)).map((game) => ({ ...game, score: predictionScores?.[game.id] ?? game.score }))
+  return <div className="booking-row"><div className="booking-ref-icon"><Ticket size={16} /></div><div className="booking-main"><strong>{booking.id}</strong><small>{shortDate(booking.createdAt)}{customer ? ` · ${customer.name}` : ''}</small><div className="booking-matches">{matchNames.length ? matchNames.map((game) => <span key={game.id}>{game.home} <b>{game.score}</b> {game.away}</span>) : <span>Archived selections</span>}</div></div>{admin && onStatusChange ? <select className="status-select" value={booking.status} onChange={(event) => onStatusChange(booking.id, event.target.value)} aria-label="Update booking status"><option>Active</option><option>Settled</option><option>Cancelled</option></select> : <span className={`status-pill status-${statusClassName(booking.status)}`}>{booking.status}</span>}</div>
 }
 
 function statusClassName(status: string) {
